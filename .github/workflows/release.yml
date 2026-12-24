@@ -63,6 +63,14 @@ jobs:
           tags: |
             ghcr.io/hancic128/bluebird:${{ github.ref_name }}
             ghcr.io/hancic128/bluebird:latest
+          # 必须关掉 provenance / SBOM attestation：
+          # buildx 默认会往 OCI index 里塞带 application/vnd.oci.empty.v1+json
+          # 空描述符的 attestation 条目，下游 app-deploy 的 mirror 步骤
+          # `docker push` 到 ACR 时会被 registry 拒收：
+          #   error from registry: unknown manifest class for application/vnd.oci.empty.v1+json
+          # （2026-11-08 hancic-blog、2026-11-19 hancic-dsh、2026-12-24 asset-tracker 均因此挂）
+          provenance: false
+          sbom: false
           platforms: linux/amd64
           cache-from: type=gha
           cache-to: type=gha,mode=max
