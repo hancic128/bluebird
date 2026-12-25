@@ -1260,6 +1260,18 @@ class ToggleTest(unittest.TestCase):
         self.assertEqual([r["title"] for r in server.query_logs(days=30)], ["new"])
 
 
+
+def _days_to_cover(target: datetime.date) -> int:
+    """统计窗口要覆盖 target 日所需的天数（窗口从今天往回推，含今天）。
+
+    测试里的固定时间戳会随时间推移掉出固定天数的窗口 —— 2026-12 实测踩到：
+    days=400 时 2025-09-22 已经不在窗口里，分桶断言全挂。这里按当前日期算出
+    刚好覆盖目标日的天数，并留 5 天余量。
+    """
+    delta = (datetime.date.today() - target).days
+    return max(1, min(delta + 5, 3650))
+
+
 class DisplayTzTest(unittest.TestCase):
     """系统设置/显示时区 (settings.display.tz) 应用于:
     - 管理界面时间（前端 Intl 走同一权威值，由 /api/settings GET 同步过去）
@@ -1402,13 +1414,14 @@ class DisplayTzTest(unittest.TestCase):
         """同一 epoch 在 UTC 是 9/22 0:00（桶 = 9/22），到 Asia/Shanghai 是 8:00（桶 = 9/22），
         到 America/Los_Angeles 是 17:00 昨天（桶 = 9/21）。
         关键：今天桶在不同 tz 下应该包含/排除这条数据，证明分桶用的是 tz 而不是服务器时区。
-        用 days=400 覆盖 2025-09-22（测试在 2026 跑）。"""
+        窗口按「今天」往回推，天数按当前日期算（否则过一年就掉出窗口、测试变定时炸弹）。"""
         # 1758499200 = 2025-09-22 00:00:00 UTC
         ts = 1758499200
         server.log_push("bark", "watch", "demo", "t", "b", "ok", ts=ts, source="github")
+        days = _days_to_cover(datetime.date(2025, 9, 22))
 
         server.set_setting("display.tz", "UTC")
-        s = server.query_stats(days=400, group="source")
+        s = server.query_stats(days=days, group="source")
         # 日期轴含 UTC 9/22；github 的 9/22 桶应 = 1
         labels_idx = {lbl: i for i, lbl in enumerate(s["labels"])}
         self.assertIn("2025-09-22", labels_idx)
@@ -1419,14 +1432,14 @@ class DisplayTzTest(unittest.TestCase):
         self.assertEqual(gh["values"][labels_idx["2025-09-21"]], 0)
 
         server.set_setting("display.tz", "Asia/Shanghai")
-        s = server.query_stats(days=400, group="source")
+        s = server.query_stats(days=days, group="source")
         labels_idx = {lbl: i for i, lbl in enumerate(s["labels"])}
         # 1758499200 UTC = 2025-09-22 08:00 +08:00，仍是 9/22
         gh = next(x for x in s["series"] if x["key"] == "github")
         self.assertEqual(gh["values"][labels_idx["2025-09-22"]], 1)
 
         server.set_setting("display.tz", "America/Los_Angeles")
-        s = server.query_stats(days=400, group="source")
+        s = server.query_stats(days=days, group="source")
         labels_idx = {lbl: i for i, lbl in enumerate(s["labels"])}
         # 1758499200 UTC = 2025-09-21 17:00 PDT (-7)，应分到 LA 的 9/21
         gh = next(x for x in s["series"] if x["key"] == "github")
@@ -1436,13 +1449,17 @@ class DisplayTzTest(unittest.TestCase):
     def test_query_stats_window_in_tz_calendar(self):
         """窗口 = tz 内自然日 days 个：起始日 0:00 (tz) → today 24:00 (tz)。
         用固定 ts（2025-09-22 00:00 UTC）验证在 UTC 与 Asia/Tokyo (+9) 时区下，
-        days=400 的窗口都能把它纳入——说明 cutoff 是按 tz 0:00 计算的。"""
+        days=400 的窗口都能把它纳入——说明 cutoff 是按 tz 0:00 计算的。
+
+        窗口天数按当前日期算（固定 400 天会随时间推移把这条固定 ts 挤出窗口，
+        测试就变成了定时炸弹 —— 2026-12 已复现）。"""
         ts = 1758499200   # 2025-09-22 00:00:00 UTC
         server.log_push("bark", "watch", "demo", "t", "b", "ok", ts=ts, source="github")
+        days = _days_to_cover(datetime.date(2025, 9, 22))
         server.set_setting("display.tz", "UTC")
-        s_utc = server.query_stats(days=400, group="source")
+        s_utc = server.query_stats(days=days, group="source")
         server.set_setting("display.tz", "Asia/Tokyo")   # +9
-        s_tyo = server.query_stats(days=400, group="source")
+        s_tyo = server.query_stats(days=days, group="source")
         # Tokyo 时区的 days=400 起始日 0:00 (+9) 比 UTC 早 9 小时，
         # 但仍能纳入 ts=9/22 00:00 UTC。两边都应有 9/22 这个 label。
         self.assertIn("2025-09-22", s_utc["labels"])
