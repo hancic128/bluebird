@@ -80,6 +80,9 @@ FAVICON_SVG_TEMPLATE = """<svg xmlns="http://www.w3.org/2000/svg" viewBox="0 0 3
 UI_SESSION_HOURS = int(os.environ.get("UI_SESSION_HOURS", "24"))
 # 面板会话签名密钥：独立于 WEBHOOK_SECRET；未配置时首启随机生成并持久化到数据库
 UI_SESSION_SECRET = os.environ.get("UI_SESSION_SECRET", "")
+# 统一入口 SSO 模式：面板的「退出登录」改走 /sso/logout（由 nginx 统一处理：
+# 清 oauth2-proxy 会话 cookie + 结束 IdP 会话）。默认关，保持自建口令模式的原行为。
+UI_SSO_LOGOUT = os.environ.get("UI_SSO_LOGOUT", "").strip().lower() in ("1", "true", "yes", "on")
 # 单个请求体上限（字节，默认 1MB）：防止超大 body 占用内存与线程
 MAX_BODY_BYTES = int(os.environ.get("MAX_BODY_BYTES") or 1024 * 1024)
 # 单连接读写超时（秒，默认 30）：防止慢连接 / 半开连接长期占用线程
@@ -1566,6 +1569,7 @@ class Handler(BaseHTTPRequestHandler):
             except OSError:
                 return self._json(500, {"ok": False, "error": "ui.html missing"})
             html = html.replace(b"__BB_VERSION__", read_version().encode("utf-8"))
+            html = html.replace(b"__BB_SSO_LOGOUT__", b"true" if UI_SSO_LOGOUT else b"false")
             self.send_response(200)
             self.send_header("Content-Type", "text/html; charset=utf-8")
             self.send_header("Content-Length", str(len(html)))
