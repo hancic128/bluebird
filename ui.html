@@ -1798,6 +1798,7 @@ function bindFab() {
   if (scheme) scheme.addEventListener('click', function (e) { e.stopPropagation(); toggleScheme(); });
   var theme = document.getElementById('fabTheme');
   if (theme) theme.addEventListener('click', function (e) { e.stopPropagation(); toggleThemePop(); });
+  window.__ssoLogout = /true/.test('__BB_SSO_LOGOUT__');
   var logout = document.getElementById('fabLogout');
   if (logout) logout.addEventListener('click', function (e) { e.stopPropagation(); fabClose(); confirmLogout(); });
   renderSwatches();
@@ -3051,6 +3052,13 @@ function confirmLogout() {
     '确认退出登录？退出后将返回登录页。';
   askConfirm('退出登录', '退出').then(async ok => {
     if (!ok) return;
+    // 统一入口 SSO 模式（2026-12-24 起）：登出走 /sso/logout ——
+    // 由 nginx 统一处理：清掉 oauth2-proxy 的会话 cookie 并结束 IdP 会话，
+    // 全站一起失效。自建口令模式下仍走应用自己的 /logout。
+    if (window.__ssoLogout) {
+      location.href = '/sso/logout';
+      return;
+    }
     try {
       await apiPost('logout');
     } catch (e) { /* 无论后端是否可响应，都回登录页 */ }
