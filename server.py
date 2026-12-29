@@ -1175,6 +1175,51 @@ def _verify_generic(headers, body, cfg=None):
     return bool(token) and hmac.compare_digest(_generic_token(headers), token)
 
 
+def _generic_source_channels(entry):
+    """给通用来源调用方看的渠道列表（只含名称 / 类型 / 启用状态，不含渠道密钥）。"""
+    all_channels = get_channels()
+    known = {c["name"] for c in all_channels}
+    explicit = (entry.get("config") or {}).get("channels")
+    if explicit is None:
+        selected = [c["name"] for c in all_channels]
+    else:
+        selected = [c for c in explicit if c in known]
+    return {
+        "ok": True,
+        "source": entry["name"],
+        "channels": [
+            {"name": c["name"], "type": c["type"], "enabled": is_enabled("channel", c["name"])}
+            for c in all_channels
+        ],
+        "selected": selected,
+    }
+
+
+def _set_generic_source_channels(entry, channels):
+    """按 source token 的授权更新来源级 channels；拒绝未知/重复/非法列表。"""
+    if not isinstance(channels, list) or not all(isinstance(x, str) for x in channels):
+        return None, "channels 必须是字符串列表"
+    deduped = []
+    for name in channels:
+        if name not in deduped:
+            deduped.append(name)
+    known = {c["name"] for c in get_channels()}
+    unknown = [name for name in deduped if name not in known]
+    if unknown:
+        return None, "未知渠道: " + ", ".join(unknown)
+    items = get_sources()
+    found = False
+    for item in items:
+        if item.get("id") == entry.get("id") or item.get("name") == entry.get("name"):
+            item.setdefault("config", {})["channels"] = deduped
+            found = True
+            break
+    if not found:
+        return None, "来源不存在"
+    set_sources(items)
+    return deduped, None
+
+
 def _handle_github(payload, event, cfg=None):
     """GitHub 事件 → (title, body, meta)；忽略返回 None。
     cfg.events（来源级事件白名单）显式配置后以此为准：空列表 = 该来源不推送任何事件；
@@ -1731,6 +1776,16 @@ class Handler(BaseHTTPRequestHandler):
                 "example_events": example_event_options(),
             })
 
+        # 通用来源用 source token 读取可选渠道（供外部应用在后台配置通知渠道）
+        if path.startswith("/hooks/") and path.endswith("/channels"):
+            key = path[len("/hooks/"):-len("/channels")]
+            entry = find_source(key)
+            if not entry or entry.get("type") != "generic":
+                return self._json(404, {"ok": False, "error": f"unknown source: {key}"})
+            if not _verify_generic(self.headers, b"", entry.get("config") or {}):
+                return self._json(401, {"ok": False, "error": "bad token"})
+            return self._json(200, _generic_source_channels(entry))
+
         return self._json(404, {"ok": False, "error": "not found"})
 
     def do_POST(self):
@@ -1912,6 +1967,29 @@ class Handler(BaseHTTPRequestHandler):
             self.send_header("Content-Length", "0")
             self.end_headers()
             return
+
+        if path.startswith("/hooks/") and path.endswith("/channels"):
+            key = path[len("/hooks/"):-len("/channels")]
+            entry = find_source(key)
+            if not entry or entry.get("type") != "generic":
+                return self._json(404, {"ok": False, "error": f"unknown source: {key}"})
+            try:
+                body = self._read_body()
+            except BodyError as e:
+                return self._json(e.status, {"ok": False, "error": e.error})
+            if not _verify_generic(self.headers, body, entry.get("config") or {}):
+                return self._json(401, {"ok": False, "error": "bad token"})
+            try:
+                data = json.loads(body.decode("utf-8") or "{}")
+            except (ValueError, UnicodeDecodeError):
+                return self._json(400, {"ok": False, "error": "bad json"})
+            selected, err = _set_generic_source_channels(entry, data.get("channels"))
+            if err:
+                return self._json(400, {"ok": False, "error": err})
+            updated = find_source(key) or entry
+            payload = _generic_source_channels(updated)
+            payload["selected"] = selected
+            return self._json(200, payload)
 
         if path.startswith("/hooks/"):
             key = path[len("/hooks/"):]
