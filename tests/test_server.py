@@ -7,6 +7,7 @@ import hmac
 import io
 import json
 import os
+import sqlite3
 import sys
 import unittest
 import urllib.error
@@ -2047,6 +2048,134 @@ class HealthTest(unittest.TestCase):
         _, d = self._get_health()
         self.assertIsInstance(d["started_at"], int)
         self.assertEqual(d["started_at"], server.START_TIME)
+
+
+class HealthcheckTest(unittest.TestCase):
+    """/healthz 公开健康检查端点：无需凭据，报告存活 + 数据库可达性。"""
+
+    def setUp(self):
+        self._prev_base = server.BASE_PATH
+        self._prev_db = server.DB_PATH
+        server.BASE_PATH = ""
+
+    def tearDown(self):
+        server.BASE_PATH = self._prev_base
+        server.DB_PATH = self._prev_db
+
+    def _get(self, path="/healthz", headers=None):
+        h = server.Handler.__new__(server.Handler)
+        h.path = path
+        h.headers = dict(headers or {})
+        h.wfile = io.BytesIO()
+        h.client_address = ("127.0.0.1", 0)
+        statuses = []
+        h.send_response = lambda s: statuses.append(s)
+        h.send_header = mock.Mock()
+        h.end_headers = mock.Mock()
+        h.do_GET()
+        raw = h.wfile.getvalue().decode()
+        try:
+            data = json.loads(raw)
+        except ValueError:
+            data = {}
+        return statuses, data, raw, h.send_header
+
+    def test_public_without_credentials(self):
+        """公开端点：不带任何凭据也能探活（容器 / 平台探针没有登录态）。"""
+        statuses, d, _, _ = self._get()
+        self.assertIn(200, statuses)
+        self.assertTrue(d["ok"])
+        self.assertEqual(d["status"], "healthy")
+
+    def test_reports_started_at_uptime(self):
+        """报告启动时刻 / 运行时长，便于确认部署是否已滚动。"""
+        _, d, _, _ = self._get()
+        self.assertEqual(d["started_at"], server.START_TIME)
+        self.assertIsInstance(d["uptime_seconds"], int)
+        self.assertGreaterEqual(d["uptime_seconds"], 0)
+
+    def test_version_not_exposed(self):
+        """公开端点不暴露版本号：暴露精确版本等于给攻击者匹配已知漏洞的靶子。"""
+        _, d, raw, _ = self._get()
+        self.assertNotIn("version", d)
+        self.assertNotIn("version", raw)
+        # 任何字段的值都不应是版本号本身
+        values = [v for v in d.values() if isinstance(v, str)]
+        self.assertNotIn(server.read_version(), values)
+
+    def test_database_check_reported_ok(self):
+        """数据库可达性作为依赖检查项上报。"""
+        _, d, _, _ = self._get()
+        self.assertTrue(d["checks"]["database"]["ok"])
+
+    def test_unhealthy_returns_503(self):
+        """依赖不可用时返回 503：编排器据此摘流 / 告警，而不是被"活着"骗过去。"""
+        server.DB_PATH = "/nonexistent-dir-for-test/bluebird.db"
+        statuses, d, _, _ = self._get()
+        self.assertIn(503, statuses)
+        self.assertFalse(d["ok"])
+        self.assertEqual(d["status"], "unhealthy")
+        self.assertFalse(d["checks"]["database"]["ok"])
+        self.assertIn("error", d["checks"]["database"])
+
+    def test_corrupted_database_detected(self):
+        """库文件损坏时必须判为不健康：探针要真读库（SELECT 1 是常量，读不到文件）。"""
+        broken = "/tmp/bluebird-broken-test.db"
+        with open(broken, "w") as f:
+            f.write("this is not a sqlite database")
+        try:
+            server.DB_PATH = broken
+            statuses, d, _, _ = self._get()
+            self.assertIn(503, statuses)
+            self.assertFalse(d["checks"]["database"]["ok"])
+        finally:
+            os.path.exists(broken) and os.remove(broken)
+
+    def test_probe_does_not_create_tables(self):
+        """探测只读：不在库里建表（高频探针不能改库结构）。"""
+        fresh = "/tmp/bluebird-probe-test.db"
+        if os.path.exists(fresh):
+            os.remove(fresh)
+        conn = sqlite3.connect(fresh)
+        conn.execute("CREATE TABLE keep_me (x INTEGER)")   # 造一个已有表
+        conn.commit()
+        conn.close()
+        try:
+            server.DB_PATH = fresh
+            self._get()
+            conn = sqlite3.connect(fresh)
+            names = [r[0] for r in
+                     conn.execute("SELECT name FROM sqlite_master WHERE type='table'")]
+            conn.close()
+            self.assertEqual(names, ["keep_me"])
+        finally:
+            os.path.exists(fresh) and os.remove(fresh)
+
+    def test_no_store_cache_control(self):
+        """健康检查禁止缓存：否则反代 / CDN 缓存住旧结果，探针会读到过期状态。"""
+        _, _, _, send_header = self._get()
+        self.assertIn(
+            ("Cache-Control", "no-store"),
+            [call.args for call in send_header.call_args_list])
+
+    def test_trailing_slash_accepted(self):
+        """/healthz/ 与 /healthz 等价。"""
+        statuses, d, _, _ = self._get("/healthz/")
+        self.assertIn(200, statuses)
+        self.assertTrue(d["ok"])
+
+    def test_works_under_base_path(self):
+        """子路径部署（BASE_PATH=notify）同样可探活。"""
+        server.BASE_PATH = "notify"
+        statuses, d, _, _ = self._get("/notify/healthz")
+        self.assertIn(200, statuses)
+        self.assertTrue(d["ok"])
+
+    def test_does_not_leak_secrets(self):
+        """公开端点不得泄露渠道 key / token / secret。"""
+        _, _, raw, _ = self._get()
+        for secret in ("test-key", "app-secret", "test-secret"):
+            self.assertNotIn(secret, raw)
 
 
 class SourceCredentialTest(unittest.TestCase):

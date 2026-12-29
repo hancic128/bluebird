@@ -94,6 +94,7 @@ python3 -m py_compile server.py                # 语法检查
 
 - **`docker logs bluebird`** 第一屏会列出启动时已加载的源 / 渠道，以及 fail-closed 警告（缺凭据会列出来）
 - **健康检查** `curl http://127.0.0.1:8082/health` → `{"ok": true}`
+- **健康检查（含依赖）** `curl http://127.0.0.1:8082/healthz` → 200 健康 / 503 不健康（公开端点，不含版本号，见 `health_snapshot()`）
 - **API 调试**：所有 `/api/*` 路由需要登录后带 cookie；`curl --cookie-jar` 登录后复用
 - **面板内预览**：「分发渠道」编辑弹窗底部「预览」分组，选示例事件即可不发消息看卡片效果
 - **示例事件推送**：「分发渠道」行内「测试 ▾」按预置示例事件真实下发一条，验证配色与字段

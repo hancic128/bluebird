@@ -40,7 +40,8 @@ services:
     volumes:
       - /opt/bluebird:/opt/bluebird
     healthcheck:
-      test: ["CMD", "python3", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8082/health', timeout=3)"]
+      # /healthz：公开探活端点，存活 + 数据库可达；不健康返回 503（urllib 抛错 → 退出码非 0）
+      test: ["CMD", "python3", "-c", "import urllib.request;urllib.request.urlopen('http://127.0.0.1:8082/healthz', timeout=3)"]
       interval: 30s
       timeout: 5s
       retries: 3
