@@ -81,6 +81,7 @@ Bluebird 把每个事件源抽象为「带认证的 HTTP 端点 + 字段映射 +
 - **事件去重 + 来源级过滤** + **本人操作过滤**（避免被自己的操作刷屏）
 - **统计趋势图** + **审计面板**（按日 / 按来源 / 按渠道 / 按是否成功筛选，最近 `LOG_RETENTION_DAYS` 天）
 - **安全 fail-closed**：来源未配 secret / token → 401；面板未配凭据 → 503；写接口同源校验；HMAC 签名 Cookie；CSP / X-Frame-Options 等响应头齐全
+- **公开健康检查**：`/health`（存活）与 `/healthz`（存活 + 数据库可达，不健康返回 503）——无需凭据，容器 / 平台探活直接用
 - **轻量**：Python 标准库单文件，零第三方依赖
 
 ## 预览
@@ -177,6 +178,37 @@ curl http://127.0.0.1:8082/health   # {"ok": true}
 - **Zeabur / Railway**：挂载持久卷到 `/opt/bluebird` 即可
 
 环境变量按 [docs/config.md](docs/config.md) 填写。详细步骤见 [docs/deploy.md](docs/deploy.md#d-托管平台render--zeabur--railway)。
+
+---
+
+## 健康检查
+
+两个**公开**端点（无需任何凭据），供容器 / 平台 / 负载均衡探活：
+
+| 端点 | 含义 | 状态码 |
+| --- | --- | --- |
+| `GET /health` | 存活探针：进程还在就通过 | 恒为 200 |
+| `GET /healthz` | 健康检查：进程存活 **且** 数据库可达 | 200 / 503 |
+
+```bash
+curl https://你的域名/health
+# → {"ok": true, "started_at": 1798528394}
+
+curl https://你的域名/healthz
+# → {"ok": true, "status": "healthy",
+#    "started_at": 1798528394, "uptime_seconds": 3600,
+#    "checks": {"database": {"ok": true}}}
+```
+
+`/healthz` 在依赖不可用时返回 **503** 并带上原因，编排器据此摘流 / 告警，而不是被"进程还活着"骗过去：
+
+```json
+{"ok": false, "status": "unhealthy", "checks": {"database": {"ok": false, "error": "DatabaseError: file is not a database"}}}
+```
+
+> - 两个端点都带 `Cache-Control: no-store`：反代 / CDN 缓存住旧结果会让探针读到过期状态
+> - `/healthz` 只返回非敏感信息（启动时刻 / 运行时长 / 依赖可达性），不含任何渠道 key、token，**也不含版本号**（版本号只在登录后的 `/api/version` 给面板看）
+> - 子路径部署（`BASE_PATH=bluebird`）下路径为 `/bluebird/healthz`
 
 ---
 

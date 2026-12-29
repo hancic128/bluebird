@@ -1326,6 +1326,45 @@ SOURCES = {
 }
 
 
+def _check_database():
+    """数据库可达性探测：只读查询，不建表不写库。
+
+    探针会被容器 / 平台高频调用，必须无副作用；直接连库而不是走 db()，
+    避免 CREATE TABLE 之类的写操作落到只读卷上把服务判成不健康。
+    查 sqlite_master 而非 SELECT 1：后者是常量表达式，根本不读库文件，
+    库损坏时照样"通过"（实测过）。
+    """
+    conn = None
+    try:
+        conn = sqlite3.connect(DB_PATH, timeout=2)
+        conn.execute("SELECT count(*) FROM sqlite_master").fetchone()
+        return {"ok": True}
+    except Exception as e:   # 探针失败只降级为不健康，不让端点 500
+        return {"ok": False, "error": f"{type(e).__name__}: {e}"[:200]}
+    finally:
+        if conn is not None:
+            conn.close()
+
+
+def health_snapshot():
+    """公开健康检查快照：进程存活 + 关键依赖（数据库）可达性。
+
+    该端点无需任何凭据即可访问，因此只返回非敏感信息（启动时刻 / 运行时长 /
+    依赖可达性），绝不含渠道 key、来源 token 等面板敏感数据。
+    **也不返回版本号**：公开端点暴露精确版本等于给攻击者匹配已知漏洞的靶子，
+    版本号只在登录后的 /api/version 里给面板看。
+    """
+    checks = {"database": _check_database()}
+    ok = all(c.get("ok") for c in checks.values())
+    return {
+        "ok": ok,
+        "status": "healthy" if ok else "unhealthy",
+        "started_at": START_TIME,
+        "uptime_seconds": int(time.time()) - START_TIME,
+        "checks": checks,
+    }
+
+
 def read_version():
     """当前部署版本：优先读数据目录 version 文件（CI 打 tag 部署时写入），否则环境变量，默认 dev。"""
     try:
@@ -1483,11 +1522,13 @@ class Handler(BaseHTTPRequestHandler):
             raise BodyError(413, f"body too large (limit {MAX_BODY_BYTES} bytes)")
         return self.rfile.read(n) if n else b""
 
-    def _json(self, status, obj):
+    def _json(self, status, obj, headers=None):
         body = json.dumps(obj, ensure_ascii=False).encode("utf-8")
         self.send_response(status)
         self.send_header("Content-Type", "application/json; charset=utf-8")
         self.send_header("Content-Length", str(len(body)))
+        for k, v in (headers or {}).items():
+            self.send_header(k, v)
         self.end_headers()
         self.wfile.write(body)
 
@@ -1517,7 +1558,16 @@ class Handler(BaseHTTPRequestHandler):
             return self._redirect(_abs("ui"))
 
         if path == "/health":
-            return self._json(200, {"ok": True, "started_at": START_TIME})
+            # 存活探针：只要进程还在就返回 ok（兼容既有部署 / 面板在线判定）
+            return self._json(200, {"ok": True, "started_at": START_TIME},
+                              headers={"Cache-Control": "no-store"})
+
+        if path == "/healthz":
+            # 公开健康检查：无需任何凭据（容器 / 平台 / 负载均衡探活用）。
+            # 依赖不健康时返回 503，让编排器能据此摘流或告警。
+            snap = health_snapshot()
+            return self._json(200 if snap["ok"] else 503, snap,
+                              headers={"Cache-Control": "no-store"})
 
         if path == "/favicon.ico":
             try:

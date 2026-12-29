@@ -49,6 +49,8 @@ curl http://127.0.0.1:8082/health   # {"ok": true}
 - 镜像：`ghcr.io/hancic128/bluebird`（`latest` 与版本 tag 同步推送）。
 - 数据卷 `bluebird-data` 命名卷；想用绑定挂载改成 `-v /srv/bluebird:/opt/bluebird`。
 
+> 健康检查：`/health`（存活）与 `/healthz`（存活 + 数据库可达，不健康返回 503），两者都是公开端点、无需凭据。
+
 ---
 
 ## C. Docker Compose（生产，推荐）
@@ -132,7 +134,7 @@ docker compose up -d --build
 ### D.1 Render
 
 1. 打开 <https://dashboard.render.com/new/web> → **Connect** 你的 GitHub 仓库（自动识别 Dockerfile）
-2. **Health Check Path** 填：`/health`
+2. **Health Check Path** 填：`/health`（存活探针；想连数据库可达性一起判就填 `/healthz`，不健康会返回 503）
 3. 环境变量按 [config.md](config.md) 填写（必填：`WEBHOOK_SECRET`、`BARK_KEY` 或 `FEISHU_*` 等、`NOTIFY_OWNER`、`NOTIFY_AUTH_USER` / `NOTIFY_AUTH_PASS`）
 4. Deploy 后访问 `https://<你的应用>.onrender.com/ui`，Webhook URL 为 `https://<你的应用>.onrender.com/hooks/<来源 ID>`（面板来源详情里复制）
 
@@ -157,6 +159,9 @@ docker compose up -d --build
 # 1. 健康检查
 curl https://你的域名/health
 # → {"ok": true}
+
+curl https://你的域名/healthz
+# → {"ok": true, "status": "healthy", ...}（不健康时 503）
 
 # 2. 通用 Hook（无需 GitHub App；Authorization: Bearer）
 curl -X POST https://你的域名/hooks/<来源 ID> \
